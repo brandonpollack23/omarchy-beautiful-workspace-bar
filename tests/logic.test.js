@@ -125,16 +125,73 @@ test("hyprState reads workspaces, focus, specials and window placement", () => {
   assert.equal(state.clients.length, 1)
 })
 
+test("hyprState gives special workspaces an id when Hyprland (0.57+) doesn't", () => {
+  const scratchpad = { address: "special:scratchpad", type: "special", name: "special:scratchpad" }
+  const minimized = { address: "special:minimized", type: "special", name: "special:minimized" }
+  const read = () => Logic.hyprState(
+    [{ id: 1, type: "normal", name: "Home", windows: 1 }, { ...scratchpad, windows: 2 }, { ...minimized, windows: 1 }],
+    [{ name: "DP-1", focused: true, activeWorkspace: { id: 1, name: "Home" }, specialWorkspace: scratchpad }],
+    [{ address: "0xab", workspace: { ...scratchpad } }, { address: "0xcd", workspace: { ...minimized } }]
+  )
+  const state = read()
+  const [home, pad, min] = state.workspaces.map(w => w.id)
+  assert.equal(home, 1)
+  assert.ok(pad < 0 && min < 0 && pad !== min)
+  assert.deepEqual(read().workspaces.map(w => w.id), [home, pad, min])
+  assert.deepEqual(Logic.entries(state.workspaces, true), { normal: [1], special: [min, pad] })
+  assert.deepEqual(state.windowWorkspace, { ab: pad, cd: min })
+  assert.equal(state.clients[0].workspace.id, pad)
+  assert.deepEqual(state.openSpecials, ["special:scratchpad"])
+})
+
 test("hyprState survives missing or broken input", () => {
   const state = Logic.hyprState(undefined, null, "nope")
   assert.deepEqual(state.workspaces, [])
   assert.equal(state.focusedId, 0)
 })
 
-test("urgentIds marks workspaces with urgent windows, not the focused one", () => {
-  const where = { a: 2, b: 3, c: 3, d: 1 }
-  assert.deepEqual(Logic.urgentIds({ a: true, b: true, c: true, d: true, gone: true }, where, 1), [2, 3])
-  assert.deepEqual(Logic.urgentIds({ a: false }, where, 1), [])
+test("urgentIds marks workspaces with urgent windows, not the visited ones", () => {
+  const where = { a: 2, b: 3, c: 3, d: 1, e: -9 }
+  const urgent = { a: true, b: true, c: true, d: true, e: true, gone: true }
+  assert.deepEqual(Logic.urgentIds(urgent, where, [1]), [2, 3, -9])
+  assert.deepEqual(Logic.urgentIds(urgent, where, [1, -9]), [2, 3])
+  assert.deepEqual(Logic.urgentIds({ a: false }, where, [1]), [])
+})
+
+test("withoutVisited forgets the urgent windows on a visited workspace", () => {
+  const where = { a: 2, b: -9, c: -9 }
+  assert.deepEqual(Logic.withoutVisited({ a: true, b: true, c: true, new: true }, where, [1, -9]), { a: true, new: true })
+  assert.equal(Logic.withoutVisited({ a: true, new: true }, where, [1, -9]), null)
+})
+
+test("hyprState knows the special workspace open on the focused monitor", () => {
+  const pad = { address: "special:scratchpad", type: "special", name: "special:scratchpad" }
+  const none = { address: "", type: "", name: "" }
+  const read = (focused, other) => Logic.hyprState([{ ...pad, windows: 1 }], [
+    { name: "A", focused: true, activeWorkspace: { id: 1 }, specialWorkspace: focused },
+    { name: "B", activeWorkspace: { id: 2 }, specialWorkspace: other }
+  ], [])
+  const state = read(pad, none)
+  assert.equal(state.focusedSpecialId, state.workspaces[0].id)
+  assert.equal(read(none, pad).focusedSpecialId, 0)
+  assert.equal(read({ id: 0, name: "" }, none).focusedSpecialId, 0)
+})
+
+test("layoutStatus reads a layout's name, or a sketch and a label", () => {
+  assert.deepEqual(Logic.layoutStatus("dwindle\n"), { sketch: "1 1:2", label: "Tiling" })
+  assert.deepEqual(Logic.layoutStatus("1 2:3\tWork\n"), { sketch: "1 2:3", label: "Work" })
+  assert.deepEqual(Logic.layoutStatus("custom"), { sketch: "custom", label: "" })
+  assert.deepEqual(Logic.layoutStatus(""), { sketch: "", label: "" })
+})
+
+test("layoutSketch turns columns into rectangles", () => {
+  assert.deepEqual(Logic.layoutSketch("1 3:2"), [
+    { x: 0, y: 0, width: 0.25, height: 1 },
+    { x: 0.25, y: 0, width: 0.75, height: 0.5 },
+    { x: 0.25, y: 0.5, width: 0.75, height: 0.5 }
+  ])
+  for (const glyph of ["", "x", "0", "1:0", "1:99", Logic.layoutStatus("floating").sketch])
+    assert.deepEqual(Logic.layoutSketch(glyph), [])
 })
 
 test("contrast follows WCAG, so text on the pill can be chosen", () => {

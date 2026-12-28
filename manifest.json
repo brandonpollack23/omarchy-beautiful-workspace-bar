@@ -19,7 +19,8 @@
     "preview",
     "pill",
     "reorder",
-    "rename"
+    "rename",
+    "layout"
   ],
   "barWidget": {
     "displayName": "Beautiful Workspace Bar",
@@ -40,6 +41,9 @@
       "renumberLua": "",
       "middleClickMove": true,
       "scrollSwitch": true,
+      "layoutIndicator": true,
+      "layoutLua": "",
+      "layoutCycleLua": "",
       "animate": true
     },
     "schema": [
@@ -122,6 +126,27 @@
         "label": "Scroll to switch",
         "description": "Scroll over the widget to go to the previous or next workspace.",
         "defaultValue": true
+      },
+      {
+        "key": "layoutIndicator",
+        "type": "boolean",
+        "label": "Layout indicator",
+        "description": "A small drawing of the focused workspace's layout after the workspaces. Clicking it goes to the next layout.",
+        "defaultValue": true
+      },
+      {
+        "key": "layoutLua",
+        "type": "string",
+        "label": "Layout from",
+        "description": "Lua expression, run by `hyprctl repl`, for the layout to show: a layout's name, or a sketch and a label. A sketch is columns as width or width:rows, like \"1:2 2\"; anything else is shown as a glyph. Empty shows Omarchy's workspace layout.",
+        "defaultValue": ""
+      },
+      {
+        "key": "layoutCycleLua",
+        "type": "string",
+        "label": "Next layout with",
+        "description": "Lua run by `hyprctl eval` when the layout indicator is clicked. Empty uses Omarchy's own layout toggle.",
+        "defaultValue": ""
       },
       {
         "key": "animate",

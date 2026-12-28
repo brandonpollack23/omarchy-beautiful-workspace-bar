@@ -11,6 +11,22 @@ function specialName(name) {
   return text.indexOf(SPECIAL_PREFIX) === 0 ? text.substring(SPECIAL_PREFIX.length) : text
 }
 
+// The id to know a workspace by. Hyprland 0.57 stopped giving special
+// workspaces one (its JSON has no `id` for them, only their name), so they get
+// a negative id made from the name: the same on every read, and the same for
+// the workspace itself and for the windows on it. 0 for a workspace that is
+// only half-created.
+function workspaceId(ws) {
+  if (!ws) return 0
+  var id = Number(ws.id)
+  if (isFinite(id) && id !== 0) return id
+  var name = String(ws.name || "")
+  if (name.indexOf(SPECIAL_PREFIX) !== 0) return 0
+  var hash = 0
+  for (var i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) % 1000000007
+  return -1 - hash
+}
+
 // The ids to draw, from Hyprland's workspace list: regular workspaces by id
 // (the order Hyprland keeps them in, and the one a renumbering script
 // maintains), then special ones by name. A workspace Quickshell has only
@@ -162,6 +178,8 @@ function hyprState(workspaces, monitors, clients) {
     workspaces: [],
     focusedId: 0,
     focusedMonitor: "",
+    // The special workspace open on the focused monitor, or 0.
+    focusedSpecialId: 0,
     activeIds: [],
     // Active on a monitor other than the focused one: shown, but not focused.
     elsewhereIds: [],
@@ -174,8 +192,8 @@ function hyprState(workspaces, monitors, clients) {
   for (var i = 0; i < ws.length; i++) {
     var w = ws[i]
     if (!w) continue
-    var id = Number(w.id)
-    if (!isFinite(id) || id === 0) continue
+    var id = workspaceId(w)
+    if (id === 0) continue
     state.workspaces.push({
       id: id,
       name: String(w.name === undefined || w.name === null ? id : w.name),
@@ -201,6 +219,7 @@ function hyprState(workspaces, monitors, clients) {
     if (mon.focused) {
       state.focusedMonitor = name
       state.focusedId = active > 0 ? active : 0
+      if (mon.specialWorkspace) state.focusedSpecialId = workspaceId(mon.specialWorkspace)
     } else if (active > 0 && state.elsewhereIds.indexOf(active) === -1) {
       state.elsewhereIds.push(active)
     }
@@ -211,23 +230,91 @@ function hyprState(workspaces, monitors, clients) {
   for (var c = 0; c < cl.length; c++) {
     var client = cl[c]
     if (!client || !client.workspace) continue
+    client.workspace.id = workspaceId(client.workspace)
     state.clients.push(client)
-    state.windowWorkspace[address(client.address)] = Number(client.workspace.id) || 0
+    state.windowWorkspace[address(client.address)] = client.workspace.id
   }
   return state
 }
 
 // The workspaces to mark urgent: those holding a window that asked for
-// attention (`urgent`, keyed by address), other than the focused one.
-function urgentIds(urgent, windowWorkspace, focusedId) {
+// attention (`urgent`, keyed by address), other than the ones being looked at
+// (`visited`: the focused one, and a special one open over it).
+function urgentIds(urgent, windowWorkspace, visited) {
   var out = []
   for (var addr in urgent) {
     if (!urgent[addr]) continue
     var id = windowWorkspace ? windowWorkspace[addr] : undefined
-    if (id === undefined || id === 0 || id === focusedId || out.indexOf(id) !== -1) continue
+    if (id === undefined || id === 0 || visited.indexOf(id) !== -1 || out.indexOf(id) !== -1) continue
     out.push(id)
   }
   return out
+}
+
+// `urgent` without the windows on the `visited` workspaces, or null when none
+// of its windows are on them.
+function withoutVisited(urgent, windowWorkspace, visited) {
+  var next = {}
+  var changed = false
+  for (var addr in urgent) {
+    var id = windowWorkspace ? windowWorkspace[addr] : undefined
+    if (id !== undefined && id !== 0 && visited.indexOf(id) !== -1) changed = true
+    else next[addr] = urgent[addr]
+  }
+  return changed ? next : null
+}
+
+// How the layouts Hyprland and Omarchy name are drawn, and what the tooltip
+// calls them. Floating has no columns, so it gets Omarchy's glyph.
+var LAYOUTS = {
+  dwindle: { sketch: "1 1:2", label: "Tiling" },
+  master: { sketch: "3 2:3", label: "Master" },
+  scrolling: { sketch: "1 1 1", label: "Scrolling" },
+  monocle: { sketch: "1", label: "Monocle" },
+  floating: { sketch: "\uDB81\uDD36", label: "Floating" }
+}
+
+// What the layout indicator shows, from the line its command printed: a
+// layout's name, or "<sketch>\t<label>" from the `layoutLua` setting.
+function layoutStatus(line) {
+  var fields = String(line || "").trim().split("\t")
+  var first = fields[0].trim()
+  if (first === "") return { sketch: "", label: "" }
+  var known = LAYOUTS.hasOwnProperty(first) ? LAYOUTS[first] : null
+  var label = fields.length > 1 ? fields[1].trim() : ""
+  return {
+    sketch: known ? known.sketch : first,
+    label: label !== "" ? label : (known ? known.label : "")
+  }
+}
+
+// The rectangles of a sketch: columns from left to right as "<width>" or
+// "<width>:<rows>", with a space between them, so "1:2 2" is a column of two
+// windows beside one twice as wide. Each is { x, y, width, height } as a share
+// of the whole. Empty for anything else, which is shown as text (a glyph).
+function layoutSketch(sketch) {
+  var columns = String(sketch || "").trim().split(/\s+/)
+  var total = 0
+  var parsed = []
+  for (var i = 0; i < columns.length; i++) {
+    var match = /^(\d+(?:\.\d+)?)(?::(\d+))?$/.exec(columns[i])
+    if (!match) return []
+    var width = Number(match[1])
+    var rows = match[2] === undefined ? 1 : Number(match[2])
+    if (!(width > 0) || rows < 1 || rows > 9) return []
+    parsed.push({ width: width, rows: rows })
+    total += width
+  }
+  var cells = []
+  var x = 0
+  for (var c = 0; c < parsed.length; c++) {
+    var share = parsed[c].width / total
+    for (var r = 0; r < parsed[c].rows; r++) {
+      cells.push({ x: x, y: r / parsed[c].rows, width: share, height: 1 / parsed[c].rows })
+    }
+    x += share
+  }
+  return cells
 }
 
 // WCAG relative luminance of {r, g, b} with channels in 0..1.
@@ -312,6 +399,7 @@ function nextId(ids) {
 if (typeof module !== "undefined") {
   module.exports = {
     specialName: specialName,
+    workspaceId: workspaceId,
     entries: entries,
     label: label,
     title: title,
@@ -323,6 +411,9 @@ if (typeof module !== "undefined") {
     address: address,
     hyprState: hyprState,
     urgentIds: urgentIds,
+    withoutVisited: withoutVisited,
+    layoutStatus: layoutStatus,
+    layoutSketch: layoutSketch,
     contrast: contrast,
     dropIndex: dropIndex,
     reorderPlan: reorderPlan,

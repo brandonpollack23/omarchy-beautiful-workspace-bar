@@ -20,6 +20,7 @@ import "Logic.js" as Logic
 //   scroll         previous / next workspace
 //   hover          preview of the windows on it
 //   +              a new workspace at the end
+//   layout sketch  the next layout for the focused workspace
 //
 // Each of these can be turned off in the widget's settings (manifest.json).
 BarWidget {
@@ -39,6 +40,9 @@ BarWidget {
   readonly property string renumberLua: String(root.setting("renumberLua", ""))
   readonly property bool middleClickMove: root.setting("middleClickMove", true) !== false
   readonly property bool scrollSwitch: root.setting("scrollSwitch", true) !== false
+  readonly property bool layoutEnabled: root.setting("layoutIndicator", true) !== false
+  readonly property string layoutLua: String(root.setting("layoutLua", "")).trim()
+  readonly property string layoutCycleLua: String(root.setting("layoutCycleLua", "")).trim()
   readonly property bool animate: root.setting("animate", true) !== false
 
   // Theme. The bar's own colors where the host passes them, else the palette.
@@ -86,6 +90,7 @@ BarWidget {
     root.hypr = next
     if (next.focusedId > 0) root.focusedId = next.focusedId
     root.syncEntries()
+    root.readLayout()
   }
 
   function syncEntries() {
@@ -124,11 +129,16 @@ BarWidget {
     return root.hypr.openSpecials.indexOf(name) !== -1
   }
 
+  // The workspaces being looked at: the focused one, and a special one open
+  // over it.
+  readonly property var visitedIds: root.hypr.focusedSpecialId !== 0
+    ? [root.focusedId, root.hypr.focusedSpecialId] : [root.focusedId]
+
   // Windows that asked for attention, by address. Hyprland sends `urgent`
   // once; a window stops counting when it's closed, or when its workspace is
-  // focused.
+  // visited.
   property var urgentWindows: ({})
-  readonly property var urgentIds: Logic.urgentIds(root.urgentWindows, root.hypr.windowWorkspace, root.focusedId)
+  readonly property var urgentIds: Logic.urgentIds(root.urgentWindows, root.hypr.windowWorkspace, root.visitedIds)
 
   function isUrgent(id) {
     return root.urgentIds.indexOf(id) !== -1
@@ -143,17 +153,12 @@ BarWidget {
     root.urgentWindows = next
   }
 
-  function clearUrgentOn(id) {
-    var next = {}
-    var changed = false
-    for (var k in root.urgentWindows) {
-      if (root.hypr.windowWorkspace[k] === id) changed = true
-      else next[k] = root.urgentWindows[k]
-    }
-    if (changed) root.urgentWindows = next
+  function clearVisited() {
+    var next = Logic.withoutVisited(root.urgentWindows, root.hypr.windowWorkspace, root.visitedIds)
+    if (next !== null) root.urgentWindows = next
   }
 
-  onFocusedIdChanged: root.clearUrgentOn(root.focusedId)
+  onFocusedIdChanged: root.clearVisited()
 
   // Reading Hyprland's state: one hyprctl round for workspaces, monitors and
   // windows, after a burst of events has settled. A read asked for while one
@@ -208,11 +213,44 @@ BarWidget {
       } else if (name === "createworkspacev2" || name === "destroyworkspacev2" || name === "renameworkspace"
           || name === "changeworkspaceid" || name === "moveworkspacev2" || name === "focusedmon"
           || name === "activespecial" || name === "openwindow" || name === "movewindowv2"
-          || name === "changefloatingmode" || name === "fullscreen"
+          || name === "configreloaded" || name === "changefloatingmode" || name === "fullscreen"
           || name === "monitoraddedv2" || name === "monitorremovedv2") {
         root.refresh()
       }
     }
+  }
+
+  // The focused workspace's layout, read again with every state read. Hyprland
+  // sends no event for a changed layout, so whatever changes it from outside
+  // should call `resync` (see the README).
+  property var layout: ({ sketch: "", label: "" })
+
+  function readLayout() {
+    if (root.layoutEnabled && !layoutReader.running) layoutReader.running = true
+  }
+
+  onLayoutEnabledChanged: root.readLayout()
+  onLayoutLuaChanged: root.readLayout()
+
+  Process {
+    id: layoutReader
+    command: root.layoutLua !== ""
+      ? ["hyprctl", "repl", "return " + root.layoutLua]
+      : ["omarchy-hyprland-workspace-layout-current"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var next = Logic.layoutStatus(this.text)
+        if (next.sketch !== root.layout.sketch || next.label !== root.layout.label) root.layout = next
+      }
+    }
+  }
+
+  function cycleLayout() {
+    if (!root.bar) return
+    root.bar.run((root.layoutCycleLua !== ""
+      ? "hyprctl eval " + Util.shellQuote(root.layoutCycleLua)
+      : "omarchy-hyprland-workspace-layout-toggle")
+      + "; omarchy-shell -q " + root.moduleName + " resync")
   }
 
   function dispatch(expression) {
@@ -429,7 +467,7 @@ BarWidget {
 
   onShownIdChanged: root.syncPreview()
   onHyprChanged: {
-    root.clearUrgentOn(root.focusedId)
+    root.clearVisited()
     root.syncPreview()
   }
 
@@ -513,7 +551,7 @@ BarWidget {
     anchors.fill: parent
     anchors.rightMargin: root.trailingGap
     columns: root.vertical ? 1 : root.normalIds.length + root.specialIds.length
-      + (addButton.visible ? 1 : 0) + (separator.visible ? 1 : 0)
+      + (addButton.visible ? 1 : 0) + (layoutButton.visible ? 1 : 0) + (separator.visible ? 1 : 0)
     columnSpacing: root.vertical ? 0 : Style.space(2)
     rowSpacing: root.vertical ? Style.space(2) : 0
 
@@ -547,9 +585,45 @@ BarWidget {
       }
     }
 
+    WidgetButton {
+      id: layoutButton
+      bar: root.bar
+      readonly property var cells: Logic.layoutSketch(root.layout.sketch)
+      // Not a sketch, so a glyph.
+      text: layoutButton.cells.length === 0 ? root.layout.sketch : ""
+      hasVisualContent: root.layoutEnabled && root.layout.sketch !== ""
+      fontFamily: root.fontFamily
+      foreground: Util.alpha(root.ink, layoutButton.tooltipHovered ? 1 : 0.7)
+      tooltipText: root.layout.label !== "" ? "Layout: " + root.layout.label : "Next layout"
+      fixedWidth: root.vertical ? root.barSize : Math.round(sketch.width + Style.space(12))
+      fixedHeight: root.vertical ? root.pillThickness : root.barSize
+      onPressed: function(which) { if (which === Qt.LeftButton) root.cycleLayout() }
+      onWheelMoved: function(delta) { root.handleWheel(delta) }
+
+      Rectangle {
+        anchors.centerIn: parent
+        width: root.vertical ? root.pillThickness : parent.width
+        height: root.pillThickness
+        radius: Math.min(width, height) / 2
+        color: Util.alpha(root.ink, 0.10)
+        opacity: layoutButton.tooltipHovered ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 120 } }
+      }
+
+      LayoutSketch {
+        id: sketch
+        visible: layoutButton.cells.length > 0
+        anchors.centerIn: parent
+        width: Math.round(height * 1.5)
+        height: Math.max(7, Math.round(root.pillThickness * 0.5))
+        cells: layoutButton.cells
+        color: layoutButton.foreground
+      }
+    }
+
     Rectangle {
       id: separator
-      visible: (root.normalIds.length > 0 || addButton.visible) && root.specialIds.length > 0
+      visible: (root.normalIds.length > 0 || addButton.visible || layoutButton.visible) && root.specialIds.length > 0
       Layout.alignment: Qt.AlignCenter
       Layout.leftMargin: root.vertical ? 0 : Style.space(4)
       Layout.rightMargin: root.vertical ? 0 : Style.space(4)

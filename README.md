@@ -29,7 +29,9 @@ add one with **+**. It replaces Omarchy's built-in `omarchy.workspaces`.
   (see [How it works](#how-it-works)).
 - **A sliding pill** in the theme's accent marks the focused workspace.
 - **Urgent workspaces pulse** in the theme's urgent colour until you visit
-  them.
+  them. Opening a hidden workspace counts.
+- **The focused workspace's layout**, drawn small after the workspaces. Click
+  it for the next one.
 - **Hover previews** draw the workspace's windows where they really are, over
   your wallpaper, as screenshots or as app icons.
 - **Drag to reorder**, **right-click to rename**, **+ for a new workspace**.
@@ -80,6 +82,7 @@ omarchy plugin enable omarchy.workspaces
 | Scroll | Previous / next workspace, wrapping round. |
 | Hover | Preview its windows. |
 | **+** | Open a new workspace after the last one. Hyprland drops it again if you leave it empty. |
+| Layout sketch | Click for the next layout. Hover for its name. |
 
 ## Settings
 
@@ -105,6 +108,9 @@ omarchy bar set $id addButton false --json
 | `renumberLua` | `""` | How reordering gives a workspace a new id. See below. |
 | `middleClickMove` | `true` | Middle-click sends the focused window. |
 | `scrollSwitch` | `true` | Scroll switches workspace. |
+| `layoutIndicator` | `true` | Draw the focused workspace's layout after the workspaces. |
+| `layoutLua` | `""` | Where the layout comes from. See below. |
+| `layoutCycleLua` | `""` | What clicking the layout runs. See below. |
 | `animate` | `true` | Slide the pill and pulse urgent workspaces. |
 
 ### Reordering and `renumberLua`
@@ -128,6 +134,34 @@ point it at your own function so that moves with the workspace:
 ```sh
 omarchy bar set brandonpollack23.beautiful-workspace-bar renumberLua \
   "require('hypr.workspaces').renumber({from}, {to})"
+```
+
+### Your own layouts
+
+The layout indicator shows and cycles Omarchy's workspace layouts (tiling,
+floating, scrolling). If your config has layouts of its own, such as presets
+of the master layout, give it two pieces of Lua:
+
+- `layoutLua`: an expression, run with `hyprctl repl`, that returns either the
+  name of a layout or a sketch and a label. A sketch is the columns from left
+  to right, each `width` or `width:rows`: `"1:2 2"` is a narrow column of two
+  windows beside a wide one. Anything else is shown as it is, for a Nerd Font
+  glyph.
+- `layoutCycleLua`: run with `hyprctl eval` when the indicator is clicked.
+
+```sh
+omarchy bar set brandonpollack23.beautiful-workspace-bar layoutLua \
+  "require('hypr.layouts').status()"
+omarchy bar set brandonpollack23.beautiful-workspace-bar layoutCycleLua \
+  "require('hypr.layouts').cycle()"
+```
+
+Hyprland sends no event when a layout changes, so a keybinding that changes
+it should tell the bar afterwards. Until then the bar catches up at the next
+window or workspace event.
+
+```sh
+omarchy-shell -q brandonpollack23.beautiful-workspace-bar resync
 ```
 
 ## Naming workspaces
