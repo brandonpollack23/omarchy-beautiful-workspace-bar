@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "brandonpollack23.beautiful-workspace-bar",
   "name": "Beautiful Workspace Bar",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "Brandon Pollack",
   "license": "MIT",
   "description": "Every Hyprland workspace by name, with a sliding accent pill, urgent highlights and live window previews.",
